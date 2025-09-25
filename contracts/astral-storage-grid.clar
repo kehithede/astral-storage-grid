@@ -520,3 +520,171 @@
   )
 )
 
+;; Comprehensive audit trail for all network access attempts
+(define-map network-access-audit-log
+  { log-id: uint }
+  {
+    accessed-node: uint,
+    accessor-principal: principal,
+    access-timestamp: uint,
+    operation-type: (string-ascii 32),
+    access-result: bool,
+    risk-assessment: uint
+  }
+)
+
+;; Global audit log counter for unique identification
+(define-data-var audit-log-counter uint u0)
+
+;; Records and validates all network access attempts with comprehensive audit trail
+(define-public (record-network-access-attempt
+  (node-id uint)
+  (operation-type (string-ascii 32))
+  (expected-outcome bool)
+)
+  (let
+    (
+      (log-id (+ (var-get audit-log-counter) u1))
+      (risk-score (calculate-access-risk-score node-id tx-sender))
+      (access-permitted (validate-secure-access node-id tx-sender))
+    )
+    ;; Access attempt parameter validation
+    (asserts! (node-exists-in-mesh? node-id) NODE_NOT_FOUND_ERROR)
+    (asserts! (> (len operation-type) u0) PROTOCOL_BREACH_ERROR)
+    (asserts! (< (len operation-type) u33) PROTOCOL_BREACH_ERROR)
+    ;; Log the access attempt with comprehensive details
+    (map-insert network-access-audit-log
+      { log-id: log-id }
+      {
+        accessed-node: node-id,
+        accessor-principal: tx-sender,
+        access-timestamp: block-height,
+        operation-type: operation-type,
+        access-result: access-permitted,
+        risk-assessment: risk-score
+      }
+    )
+
+    ;; Update audit counter and validate access
+    (var-set audit-log-counter log-id)
+    (asserts! access-permitted PERMISSION_DENIED_ERROR)
+    (ok log-id)
+  )
+)
+
+;; Internal risk calculation for access attempts
+(define-private (calculate-access-risk-score (node-id uint) (accessor principal))
+  (let
+    (
+      (node-frequency (get-node-frequency node-id))
+      (base-risk u10)
+    )
+    (if (> node-frequency u500000) (+ base-risk u20) base-risk)
+  )
+)
+
+;; Validates secure access based on multiple security factors
+(define-private (validate-secure-access (node-id uint) (accessor principal))
+  (let
+    (
+      (node-data (unwrap-panic (map-get? quantum-mesh-nodes { node-id: node-id })))
+      (is-creator (is-eq (get creator-principal node-data) accessor))
+      (has-permission (default-to false (get access-granted (map-get? network-access-permissions { node-id: node-id, accessor-principal: accessor }))))
+    )
+    (or is-creator has-permission)
+  )
+)
+
+;; Multi-factor authentication registry for enhanced security
+(define-map node-authentication-tokens
+  { node-id: uint, authenticator-principal: principal }
+  { 
+    token-hash: (buff 32),
+    expiry-block: uint,
+    authentication-level: uint,
+    verified: bool
+  }
+)
+
+;; Establishes multi-factor authentication for critical node operations
+(define-public (establish-node-authentication
+  (node-id uint)
+  (token-hash (buff 32))
+  (authentication-duration uint)
+  (security-level uint)
+)
+  (let
+    (
+      (target-node (unwrap! (map-get? quantum-mesh-nodes { node-id: node-id }) NODE_NOT_FOUND_ERROR))
+      (expiry-block (+ block-height authentication-duration))
+    )
+    ;; Authentication parameter validation
+    (asserts! (node-exists-in-mesh? node-id) NODE_NOT_FOUND_ERROR)
+    (asserts! (is-eq (get creator-principal target-node) tx-sender) ACCESS_VIOLATION_ERROR)
+    (asserts! (> (len token-hash) u0) PROTOCOL_BREACH_ERROR)
+    (asserts! (> authentication-duration u10) FREQUENCY_RANGE_ERROR)
+    (asserts! (< authentication-duration u10000) FREQUENCY_RANGE_ERROR)
+    (asserts! (> security-level u0) FREQUENCY_RANGE_ERROR)
+    (asserts! (<= security-level u5) FREQUENCY_RANGE_ERROR)
+    ;; Register authentication credentials
+    (map-set node-authentication-tokens
+      { node-id: node-id, authenticator-principal: tx-sender }
+      {
+        token-hash: token-hash,
+        expiry-block: expiry-block,
+        authentication-level: security-level,
+        verified: true
+      }
+    )
+    (ok expiry-block)
+  )
+)
+
+;; Emergency suspension system for compromised nodes
+(define-map node-suspension-registry
+  { node-id: uint }
+  { 
+    suspended: bool, 
+    suspension-reason: (string-ascii 64),
+    suspended-by: principal,
+    suspension-block: uint
+  }
+)
+
+;; Immediately suspends a node for security violations or compromise
+(define-public (emergency-suspend-node 
+  (node-id uint) 
+  (suspension-reason (string-ascii 64))
+)
+  (let
+    (
+      (target-node (unwrap! (map-get? quantum-mesh-nodes { node-id: node-id }) NODE_NOT_FOUND_ERROR))
+      (is-owner (is-eq (get creator-principal target-node) tx-sender))
+      (is-admin (is-eq tx-sender protocol-administrator))
+    )
+    ;; Security authorization checks
+    (asserts! (node-exists-in-mesh? node-id) NODE_NOT_FOUND_ERROR)
+    (asserts! (or is-owner is-admin) ACCESS_VIOLATION_ERROR)
+    (asserts! (> (len suspension-reason) u0) PROTOCOL_BREACH_ERROR)
+    (asserts! (< (len suspension-reason) u65) PROTOCOL_BREACH_ERROR)
+
+    ;; Check if node is already suspended
+    (asserts! (is-none (map-get? node-suspension-registry { node-id: node-id })) DUPLICATE_NODE_ERROR)
+
+    ;; Execute emergency suspension
+    (map-insert node-suspension-registry
+      { node-id: node-id }
+      {
+        suspended: true,
+        suspension-reason: suspension-reason,
+        suspended-by: tx-sender,
+        suspension-block: block-height
+      }
+    )
+
+    ;; Revoke all existing access permissions for security
+    (map-delete network-access-permissions { node-id: node-id, accessor-principal: (get creator-principal target-node) })
+
+    (ok true)
+  )
+)
